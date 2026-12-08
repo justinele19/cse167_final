@@ -7,8 +7,8 @@ A snowman animated with **linear blend skinning** (lecture 23) and lit with the 
 | File | What it does |
 | --- | --- |
 | `snowman_rig.py` | Builds everything: meshes, the 19-bone skeleton (bind matrices `B_j`), skin weights, the animation channels, and a NumPy reference `skin()`. Single source of truth. |
-| `hw2_skin.slang` | HW2-style shaders: `vertex_main` (skinning + `VP`), `fragment_main` (HW2 Phong, two directional lights), and `skin_compute` (the same skinning as a compute kernel, used for testing). |
-| `hw2_snowman.py` | Host code written like `hw2_6()`/`hw2_7()`: uploads the mesh once, then each frame poses the skeleton, uploads the skinning matrices and draws. |
+| `hw2_skin.slang` | All compute kernels: `skin_compute` (linear blend skinning, also tested by `validate.py`), then the HW2 Part 5 rasterizer (`project_vertices`, `clear_buffers`, `rasterize_depth`, `rasterize_id`) and `shade` (HW2 Part 7 Phong, two directional lights, fog). |
+| `hw2_snowman.py` | Host code written like `hw2_5()`: uploads the mesh once, then each frame poses the skeleton, uploads the skinning matrices and runs the six kernels. |
 | `validate.py` | Runs the correctness checks below and writes `validation.png`. |
 | `capture.py` | Renders the WebGL demo in headless Chrome (stills, video, JS-vs-Python check). |
 | `web/` | The live WebGL demo (`index.html` + `snowman.json`), with the same shader math ported to GLSL. |
@@ -26,10 +26,17 @@ A snowman animated with **linear blend skinning** (lecture 23) and lit with the 
 ```
 pip install numpy slangpy matplotlib imageio playwright
 python validate.py                   # 13 checks + validation.png
-python hw2_snowman.py                # GPU render -> snowman.mp4 (needs a GPU; not run here)
+python hw2_snowman.py                # GPU render -> snowman.mp4 + frame_000.png (~10 s on an M2)
 ```
 
-`hw2_snowman.py` follows the slangpy calls from HW2 Part 6 but was **not run** (no GPU in the environment where this was built). If a field fails to bind, compare names with your `hw2_7()`. The shader's skinning code *was* tested through `skin_compute`.
+On macOS, run these first in the same terminal (Vulkan through MoltenVK):
+
+```
+export DYLD_LIBRARY_PATH=/opt/homebrew/lib
+export VK_ICD_FILENAMES=/opt/homebrew/etc/vulkan/icd.d/MoltenVK_icd.json
+```
+
+Why compute instead of the hardware pipeline (HW2 Part 6/7): slangpy 0.42's Vulkan backend segfaults inside `cmdBeginRenderPass` on MoltenVK, even for an empty render pass, and the Metal backend needs Xcode's shader compiler. Compute kernels work on both, so the snowman uses the HW2 Part 5 software rasterizer. Triangles with a vertex behind the near plane are dropped (that rasterizer has no clipping); only ground triangles at the camera's feet are affected, and they are out of view.
 
 ## Validation results (from `validate.py`)
 
@@ -38,7 +45,7 @@ python hw2_snowman.py                # GPU render -> snowman.mp4 (needs a GPU; n
 | 1 | Weights ≥ 0 and sum to 1 | exact |
 | 2 | Rest pose reproduces the mesh | max error 8e-16 |
 | 3 | One bone rotated 60°: arm matches the Rodrigues formula; nothing else moves | max error 9e-16 |
-| 4 | Slang `skin_compute` vs NumPy, 8 frames | max error 6e-7 (float32) |
+| 4 | Slang `skin_compute` (on the GPU, Vulkan) vs NumPy, 8 frames | max error 5e-7 (float32) |
 | 5 | WebGL demo forward kinematics vs Python | max error 3e-15 |
 | 6 | Twist / bend of a 2-bone cylinder: joint size vs `|cos(θ/2)|` | max error 4e-16; collapses to 0 at 180° (lecture's candy wrapper) |
 | 7 | Rigid vs LBS at a 90° bend | rigid leaves a 0.29 gap at the joint; LBS stays connected (0.014 vs 0.010 ring spacing) |

@@ -1,19 +1,5 @@
-"""validate.py -- evidence that the skinning is correct.
+# Correctness checks for the skinning. Prints PASS/FAIL and saves validation.png.
 
-  1. Weights are a valid weighted average (>= 0, sum to 1).
-  2. Rest pose: all bone rotations = identity  ->  mesh unchanged.
-  3. Single bone, analytic answer: rotate the right shoulder by 60 degrees;
-     the arm must move exactly like a Rodrigues rotation about the shoulder,
-     and nothing else may move.
-  4. Slang (hw2_skin.slang) vs NumPy reference on the full animated mesh.
-  5. WebGL demo's forward kinematics vs Python's (same skin matrices).
-  6. Controlled experiments with closed-form predictions (lecture 23's
-     candy-wrapper example): twist and bend a 2-bone cylinder; at the joint
-     (weights 0.5 / 0.5) LBS shrinks the cross-section by |cos(theta/2)|.
-  7. Rigid skinning vs LBS on the same 2-bone cylinder (gap at the joint).
-
-Run:  python validate.py        (writes validation.png and prints a table)
-"""
 import numpy as np
 import snowman_rig as R
 
@@ -27,41 +13,42 @@ def report(name, value, tol, unit=''):
 
 
 def angle_err_deg(a, b):
-    """Angle between unit vectors, robust near 0 (atan2 of |cross| and dot)."""
+    # atan2 instead of acos: accurate for tiny angles
     return np.degrees(np.arctan2(np.linalg.norm(np.cross(a, b), axis=1), (a * b).sum(1))).max()
 
 
 sk, m = R.build()
 V, N, ids, w = m['V'], m['N'], m['ids'], m['w']
 
-# ---------------------------------------------------------------- 1. weights
+# 1. WEIGHTS
 report('1. weights >= 0 (most negative weight, as a positive number)', max(0.0, -w.min()), 0)
 report('1. weights sum to 1 (max |sum - 1|)', np.abs(w.sum(1) - 1).max(), 1e-12)
 
-# ---------------------------------------------------------------- 2. rest pose
+# 2. REST POSE (should not move)
 P, Nn = R.skin(V, N, ids, w, sk.skin_matrices(0.0, rest=True))
 report('2. rest pose: max |v\' - v|', np.abs(P - V).max(), 1e-12)
 report('2. rest pose: max normal angle change', angle_err_deg(Nn, N), 1e-6, 'deg')
 
-# ---------------------------------------------------------------- 3. single bone vs Rodrigues
+# 3. ONE BONE ROTATED: compare against the exact rotation (Rodrigues)
 theta = np.radians(60)
 j = sk.idx('r_arm0')
 M = sk.skin_matrices(0.0, rest=True, overrides={j: R.rot4((0, 0, 1), theta)})
 P, Nn = R.skin(V, N, ids, w, M)
 arm_bones = [sk.idx(n) for n in ('r_arm0', 'r_arm1', 'r_arm2')]
 on_arm = np.isin(ids, arm_bones) | (w == 0)
-on_arm = on_arm.all(1)                                        # every influence is an arm bone
-joint, axis = sk.B[j][:3, 3], sk.B[j][:3, 2]                  # shoulder position, bone's local z in world
+on_arm = on_arm.all(1)                                        # vertices moved only by arm bones
+joint, axis = sk.B[j][:3, 3], sk.B[j][:3, 2]                  # shoulder and its rotation axis
 Rw = R.axis_angle(axis, theta)
 expected = (V[on_arm] - joint) @ Rw.T + joint
 report('3. one bone rotated 60 deg: arm vs Rodrigues, max error', np.abs(P[on_arm] - expected).max(), 1e-12)
 report('3. one bone rotated 60 deg: arm normals vs Rodrigues', angle_err_deg(Nn[on_arm], N[on_arm] @ Rw.T), 1e-6, 'deg')
 report('3. one bone rotated 60 deg: everything else did not move', np.abs(P[~on_arm] - V[~on_arm]).max(), 1e-12)
 
-# ---------------------------------------------------------------- 4. Slang vs NumPy
+# 4. SLANG vs NUMPY (runs hw2_skin.slang on the GPU through Vulkan, the same device the render uses;
+#    needs the DYLD_LIBRARY_PATH / VK_ICD_FILENAMES exports)
 try:
     import slangpy as spy
-    dev = spy.Device(type=spy.DeviceType.cpu, compiler_options={'include_paths': ['.'],
+    dev = spy.Device(type=spy.DeviceType.vulkan, compiler_options={'include_paths': ['.'],
                      'optimization': spy.SlangOptimizationLevel.maximal})
     kern = dev.create_compute_kernel(dev.load_program('hw2_skin.slang', ['skin_compute']))
     U = spy.BufferUsage.shader_resource | spy.BufferUsage.unordered_access
@@ -71,7 +58,7 @@ try:
         return dev.create_buffer(data=a, usage=U, struct_size=a.strides[0], element_count=len(a))
     n = len(V)
     common = dict(vertices=buf(V.astype(np.float32)), normals=buf(N.astype(np.float32)),
-                  vertex_colors=buf(m['C'].astype(np.float32)), bone_ids=buf(ids.astype(np.uint32)),
+                  bone_ids=buf(ids.astype(np.uint32)),
                   bone_weights=buf(w.astype(np.float32)))
     oP = dev.create_buffer(element_count=n, struct_size=12, usage=U)
     oN = dev.create_buffer(element_count=n, struct_size=12, usage=U)
@@ -88,10 +75,10 @@ try:
         errN = max(errN, angle_err_deg(Ns / np.linalg.norm(Ns, axis=1, keepdims=True), Nr))
     report('4. Slang kernel vs NumPy, 8 animation frames: max position error', errP, 1e-5)
     report('4. Slang kernel vs NumPy: max normal angle error', errN, 1e-3, 'deg')
-except Exception as e:                                   # slangpy not installed: skip
+except Exception as e:
     print('SKIP  4. Slang vs NumPy:', e)
 
-# ---------------------------------------------------------------- 5. WebGL FK vs Python FK
+# 5. WEB DEMO vs PYTHON (only with the recording setup)
 try:
     import asyncio, capture
     srv = capture.serve()
@@ -101,14 +88,13 @@ try:
               for i, t in enumerate(times))
     report('5. WebGL demo skin matrices vs Python (4 times)', err, 1e-9)
     srv.shutdown()
-except Exception as e:
-    print('SKIP  5. WebGL vs Python:', e)
+except Exception:
+    print('SKIP  5. WebGL demo vs Python (needs the headless-browser recording setup; this is expected)')
 
 
-# ---------------------------------------------------------------- 6/7. controlled experiments on a test cylinder
+# 6/7. CONTROLLED EXPERIMENTS on a 2-bone test cylinder
 def test_cylinder(r=0.2, L=2.0, blend=0.3):
-    """Two-bone cylinder along +y, joint at y = L/2, weights from the same
-    chain_weights() the snowman uses."""
+    # joint at y = L/2, same weight function as the snowman
     tsk = R.Skeleton()
     b0 = tsk.add('b0', -1, (0, 0, 0), (0, 1, 0))
     b1 = tsk.add('b1', b0, (0, L / 2, 0), (0, 1, 0))
@@ -120,43 +106,43 @@ def test_cylinder(r=0.2, L=2.0, blend=0.3):
 
 r, L = 0.2, 2.0
 tsk, b1, Vc, Nc, S, tids, tw, rig = test_cylinder(r, L)
-ring = np.isclose(S, L / 2)                                   # the joint ring: weights exactly 0.5 / 0.5
+ring = np.isclose(S, L / 2)                                   # weights exactly 0.5 / 0.5 here
 assert np.allclose(tw[ring][:, :2], 0.5)
 angles = np.radians(np.arange(0, 181, 10))
 twist_meas, bend_meas = [], []
 for th in angles:
-    # twist: rotate bone 1 about its own axis (local y) -> lecture's R1 = diag(-1, 1, -1) at 180 deg
+    # twist about the bone axis (at 180 deg this is the lecture's diag(-1, 1, -1))
     M = tsk.skin_matrices(0, rest=True, overrides={b1: R.rot4((0, 1, 0), th)})
     P, _ = R.skin(Vc, Nc, tids, tw, M)
-    twist_meas.append(np.hypot(P[ring, 0], P[ring, 2]).mean() / r)      # ring radius / r
-    # bend: rotate bone 1 about local z -> joint thickness in the bend plane
+    twist_meas.append(np.hypot(P[ring, 0], P[ring, 2]).mean() / r)
+    # bend: measure the joint's thickness in the bend plane
     M = tsk.skin_matrices(0, rest=True, overrides={b1: R.rot4((0, 0, 1), th)})
     P, _ = R.skin(Vc, Nc, tids, tw, M)
-    mid = R.normalize([-np.sin(th / 2), np.cos(th / 2), 0])               # bisector of the two bone directions
-    inplane = np.cross(mid, [0, 0, 1])                                   # in the bend plane, across the arm
+    mid = R.normalize([-np.sin(th / 2), np.cos(th / 2), 0])               # halfway between the two bones
+    inplane = np.cross(mid, [0, 0, 1])
     q = P[ring] - [0, L / 2, 0]
     bend_meas.append(np.ptp(q @ inplane) / (2 * r))
 twist_meas, bend_meas = np.array(twist_meas), np.array(bend_meas)
-pred = np.abs(np.cos(angles / 2))
+pred = np.abs(np.cos(angles / 2))                             # LBS prediction at a 50/50 joint
 report('6. twist: measured joint radius vs r|cos(theta/2)|, max error', np.abs(twist_meas - pred).max(), 1e-9)
 report('6. bend:  measured joint thickness vs cos(theta/2), max error', np.abs(bend_meas - pred).max(), 1e-3)
-# lecture 23: 0.5 I + 0.5 diag(-1,1,-1) = diag(0,1,0) -> the ring collapses onto the axis
+# lecture 23: 0.5 I + 0.5 diag(-1,1,-1) = diag(0,1,0), so the ring collapses
 report('6. twist 180 deg: ring collapses to the axis (radius / r)', twist_meas[-1], 1e-9)
 
-# 7. rigid vs LBS at a 90 degree bend: gap between the two halves at the joint
+# 7. rigid vs LBS at a 90 degree bend
 th = np.radians(90)
 M = tsk.skin_matrices(0, rest=True, overrides={b1: R.rot4((0, 0, 1), th)})
 rid, rw = R.rigid_as_weights(rig)
 P_rigid, _ = R.skin(Vc, Nc, rid, rw, M)
 P_lbs, _ = R.skin(Vc, Nc, tids, tw, M)
-k = np.nonzero(np.isclose(S, L / 2))[0]; km = k - 64                     # neighbouring rings across the joint
+k = np.nonzero(np.isclose(S, L / 2))[0]; km = k - 64                     # rings on either side of the joint
 gap_rigid = np.linalg.norm(P_rigid[k] - P_rigid[km], axis=1).max()
 gap_lbs = np.linalg.norm(P_lbs[k] - P_lbs[km], axis=1).max()
 spacing = L / 200
 print(f'INFO  7. 90 deg bend, largest gap between neighbouring rings: rigid {gap_rigid:.3f}, '
       f'LBS {gap_lbs:.4f} (rest spacing {spacing:.3f})')
 
-# ---------------------------------------------------------------- figure
+# FIGURE
 import matplotlib
 matplotlib.use('Agg')
 import matplotlib.pyplot as plt
@@ -171,7 +157,7 @@ ax[0].set_title('LBS shrinks the joint exactly as predicted'); ax[0].legend(font
 
 
 def side(ax_, P, title, color):
-    sel = np.abs(Vc[:, 2]) < 1e-9                                       # the two outline rows in the bend plane
+    sel = np.abs(Vc[:, 2]) < 1e-9                                       # outline in the bend plane
     ax_.plot(P[sel, 0], P[sel, 1], '.', ms=2.5, color=color)
     ax_.set_aspect('equal'); ax_.set_title(title); ax_.set_xlim(-1.3, 0.4); ax_.set_ylim(-0.1, 1.5); ax_.grid(alpha=.3)
 

@@ -1,25 +1,18 @@
-"""snowman_rig.py -- the snowman: meshes, skeleton, skin weights, animation,
-and a NumPy reference implementation of linear blend skinning (LBS).
+# Skinned snowman: meshes, skeleton, skin weights, animation,
+# and a NumPy reference for linear blend skinning (LBS).
+#
+# LBS (lecture 23):  v' = sum_i w_i M_i v,   M_j = G_j * inverse(B_j)
+#   B_j = bone j's frame in the rest pose, G_j = its frame in the animated pose
 
-Everything the renderer needs comes from here, so this file is the single
-source of truth. The GPU shader (hw2_skin.slang) and the WebGL demo only
-evaluate the same formulas.
-
-Linear blend skinning (lecture 23):      v' = sum_i  w_i M_i v
-with one skinning matrix per bone:        M_j = G_j(t) * inverse(B_j)
-  B_j    : bone j's frame in the rest (bind) pose, bone -> world
-  G_j(t) : bone j's frame in the animated pose, bone -> world
-At rest G_j = B_j, so every M_j = I and the mesh is unchanged.
-"""
 import json
 import numpy as np
 
-DURATION = 8.0                       # seconds; every motion loops in 8 s
-OMEGA = 2.0 * np.pi / DURATION       # base angular frequency (all frequencies are multiples)
-MAX_INFLUENCES = 4                   # bones per vertex (we only ever use 2)
+DURATION = 8.0                       # seconds, everything loops
+OMEGA = 2.0 * np.pi / DURATION
+MAX_INFLUENCES = 4                   # bones per vertex (we only use 2)
 
 
-# ============================================================ small helpers
+# HELPERS
 def normalize(v):
     v = np.asarray(v, dtype=np.float64)
     return v / np.linalg.norm(v)
@@ -32,7 +25,7 @@ def translate(t):
 
 
 def axis_angle(axis, angle):
-    """3x3 rotation (Rodrigues). Angle in radians."""
+    # Rodrigues rotation, radians
     a = normalize(axis)
     K = np.array([[0, -a[2], a[1]], [a[2], 0, -a[0]], [-a[1], a[0], 0]])
     return np.eye(3) + np.sin(angle) * K + (1 - np.cos(angle)) * K @ K
@@ -45,8 +38,7 @@ def rot4(axis, angle):
 
 
 def bone_frame(joint, direction):
-    """Rest-pose frame of a bone: origin at the joint, local +y along the bone.
-    Columns are the local x, y, z axes (like the lookat matrix in HW2)."""
+    # origin at the joint, local +y along the bone (columns = local axes, like HW2's lookat)
     y = normalize(direction)
     ref = np.array([0.0, 0.0, 1.0]) if abs(y[2]) < 0.9 else np.array([1.0, 0.0, 0.0])
     x = normalize(np.cross(y, ref))
@@ -56,11 +48,11 @@ def bone_frame(joint, direction):
     return B
 
 
-# ============================================================ skeleton
+# SKELETON
 class Skeleton:
     def __init__(self):
         self.names, self.parents, self.B = [], [], []
-        self.channels = []        # per bone: list of (axis, bias_deg, amp_deg, freq_mult, phase)
+        self.channels = []        # per bone: (axis, bias, amp, freq, phase)
 
     def add(self, name, parent, joint, direction=(0, 1, 0)):
         self.names.append(name)
@@ -73,8 +65,7 @@ class Skeleton:
         return self.names.index(name)
 
     def animate(self, name, axis, bias=0.0, amp=0.0, freq=1, phase=0.0):
-        """Local rotation about a local axis ('x','y','z'):
-           angle(t) = bias + amp * sin(freq * OMEGA * t + phase), degrees."""
+        # angle(t) = bias + amp * sin(freq * OMEGA * t + phase), in degrees
         self.channels[self.idx(name)].append((axis, bias, amp, freq, phase))
 
     def local_rotation(self, j, t):
@@ -85,16 +76,14 @@ class Skeleton:
         return R
 
     def pose(self, t, rest=False, overrides=None):
-        """Forward kinematics. Returns G_j (bone -> world) for every bone.
-        G_j = G_parent * L_j * R_j(t), with L_j = inv(B_parent) * B_j the
-        bone's rest offset from its parent. Parents always come first."""
+        # forward kinematics: G_j = G_parent * L_j * R_j(t), L_j = inv(B_parent) * B_j
         G = []
         for j, p in enumerate(self.parents):
             R = np.eye(4) if rest else self.local_rotation(j, t)
             if overrides and j in overrides:
                 R = overrides[j]
             if p < 0:
-                # the snowman's root bobs a little; the static 'world' bone does not
+                # only the snowman bobs, not the static 'world' bone
                 root_bob = translate([0, 0.025 * np.sin(2 * OMEGA * t), 0]) if (self.names[j] == 'root' and not rest) else np.eye(4)
                 G.append(root_bob @ self.B[j] @ R)
             else:
@@ -103,17 +92,13 @@ class Skeleton:
         return G
 
     def skin_matrices(self, t, **kw):
-        """M_j = G_j * inv(B_j): maps a rest-pose point to its posed position
-        as if it were glued rigidly to bone j."""
         G = self.pose(t, **kw)
-        return np.stack([G[j] @ np.linalg.inv(self.B[j]) for j in range(len(G))])
+        return np.stack([G[j] @ np.linalg.inv(self.B[j]) for j in range(len(G))])   # identity at rest
 
 
-# ============================================================ mesh builder
+# MESH
 class Mesh:
-    """One big mesh. Every vertex has a color (Kd), up to 4 bone ids and
-    weights (smooth LBS), plus a 'rigid' bone id for the comparison."""
-
+    # one big mesh: color (Kd), 4 bone ids + weights, and a rigid bone id for comparison
     def __init__(self):
         self.V, self.N, self.C, self.F = [], [], [], []
         self.ids, self.w, self.rigid = [], [], []
@@ -122,7 +107,7 @@ class Mesh:
     def add(self, V, N, F, colors, ids, weights, rigid):
         n = len(V)
         F = np.asarray(F)
-        # consistent winding: flip any triangle whose face normal disagrees with its vertex normals
+        # flip triangles whose winding disagrees with the vertex normals
         fn = np.cross(V[F[:, 1]] - V[F[:, 0]], V[F[:, 2]] - V[F[:, 0]])
         flip = np.einsum('ij,ij->i', fn, N[F].sum(1)) < 0
         F = F.copy(); F[flip] = F[flip][:, [0, 2, 1]]
@@ -144,6 +129,7 @@ class Mesh:
                     w=np.concatenate(self.w), rigid=np.concatenate(self.rigid))
 
 
+# SHAPES
 def grid_faces(nu, nv, wrap_v=True):
     F = []
     cols = nv if wrap_v else nv + 1
@@ -163,7 +149,7 @@ def ellipsoid(center, radii, nu=32, nv=48):
             ph = 2 * np.pi * j / nv
             d = np.array([np.sin(th) * np.cos(ph), np.cos(th), np.sin(th) * np.sin(ph)])
             V.append(np.asarray(center) + d * radii)
-            N.append(normalize(d / np.asarray(radii)))     # ellipsoid normal
+            N.append(normalize(d / np.asarray(radii)))
     return np.array(V), np.array(N), grid_faces(nu, nv)
 
 
@@ -183,19 +169,18 @@ def torus(center, axis, R, r, nu=48, nv=16):
 
 
 def tube(start, direction, length, radius_fn, nh=40, nr=20, aspect=1.0):
-    """Generalized cylinder along a straight axis. radius_fn(u), u in [0,1].
-    aspect < 1 squashes the cross-section into a flat ribbon (the scarf).
-    Returns V, N, F and the arc length s of every vertex (for skin weights)."""
+    # cylinder/cone along a straight axis; aspect < 1 flattens it into a ribbon
+    # also returns each vertex's distance along the axis (used for skin weights)
     B = bone_frame(np.asarray(start, float), direction)
     ex, ey, ez = B[:3, 0], B[:3, 1], B[:3, 2]
     V, N, S = [], [], []
     for i in range(nh + 1):
         u = i / nh
         r = radius_fn(u)
-        dr = (radius_fn(min(u + 1e-3, 1)) - radius_fn(max(u - 1e-3, 0))) / (2e-3 * length)   # slope for cone normals
+        dr = (radius_fn(min(u + 1e-3, 1)) - radius_fn(max(u - 1e-3, 0))) / (2e-3 * length)   # tilts cone normals
         for j in range(nr):
             a = 2 * np.pi * j / nr
-            radial = np.cos(a) * ex + np.sin(a) * ez * aspect          # aspect < 1: flat ribbon
+            radial = np.cos(a) * ex + np.sin(a) * ez * aspect
             V.append(np.asarray(start) + u * length * ey + r * radial)
             nrm = normalize(np.cos(a) * ex + np.sin(a) * ez / aspect) - dr * ey
             N.append(normalize(nrm))
@@ -219,14 +204,11 @@ def box(center, size):
     return np.array(V), np.array(N), F
 
 
-# ============================================================ skin weights
+# SKIN WEIGHTS
 def chain_weights(s, bone_ids, lengths, blend=0.12, parent=None):
-    """Weights for a vertex at arc length s along a chain of bones.
-    Rigid: the bone whose segment contains s (the 'closest joint' rule).
-    Smooth: near each joint, cross-fade between the two bones with a
-    smoothstep over [joint - blend, joint + blend] (the lecture's
-    'assign closest, then smooth' idea, done along the chain).
-    If parent is given, the chain's base also blends into the parent bone."""
+    # rigid: the bone whose segment contains s
+    # smooth: within `blend` of a joint, smoothstep between the two bones
+    # (lecture: assign the closest joint, then smooth)
     joints = np.concatenate([[0.0], np.cumsum(lengths)])
     seg = int(np.clip(np.searchsorted(joints, s, side='right') - 1, 0, len(lengths) - 1))
     ids = np.zeros(MAX_INFLUENCES, int); w = np.zeros(MAX_INFLUENCES)
@@ -234,11 +216,11 @@ def chain_weights(s, bone_ids, lengths, blend=0.12, parent=None):
     rigid = bone_ids[seg]
     cands = [(k, bone_ids[k - 1], bone_ids[k]) for k in range(1, len(lengths))]
     if parent is not None:
-        cands.append((0, parent, bone_ids[0]))
+        cands.append((0, parent, bone_ids[0]))       # also blend the base into the parent
     for k, a, b in cands:
         if abs(s - joints[k]) < blend:
             x = (s - joints[k] + blend) / (2 * blend)
-            f = x * x * (3 - 2 * x)                       # smoothstep
+            f = x * x * (3 - 2 * x)
             ids[:2], w[:2] = (a, b), (1 - f, f)
             break
     return ids, w, rigid
@@ -262,14 +244,14 @@ def chain(sk, prefix, parent, start, direction, lengths):
     return ids
 
 
-# ============================================================ the snowman
+# SCENE
 def hgt(x, z):
-    """Snow drifts (flat near the snowman)."""
+    # snow drifts
     return 0.06 * np.sin(0.7 * x) * np.cos(0.5 * z) + 0.04 * np.sin(1.3 * z + 0.4 * x) - 0.02
 
 
 def ground_y(x, z):
-    return hgt(x, z) * min(1.0, np.hypot(x, z) / 1.2)
+    return hgt(x, z) * min(1.0, np.hypot(x, z) / 1.2)       # flat under the snowman
 
 
 SNOW = (0.93, 0.95, 1.0)
@@ -285,76 +267,70 @@ GOLD = (1.0, 0.78, 0.2)
 def build():
     sk, mesh = Skeleton(), Mesh()
 
-    # ---- bones: body -------------------------------------------------------
+    # bones
     world = sk.add('world', -1, (0, 0, 0))                       # static scenery
-    root = sk.add('root', -1, (0, 0, 0))                         # snowman base
+    root = sk.add('root', -1, (0, 0, 0))
     torso = sk.add('torso', root, (0, 1.15, 0))
     head = sk.add('head', torso, (0, 1.92, 0))
 
-    # ---- arms: 3-bone twig chains (from the middle snowball outward and up)
     arm_len = [0.42, 0.36, 0.32]
     r_dir, l_dir = normalize((0.9, 0.45, 0.05)), normalize((-0.9, 0.35, 0.05))
     r_start, l_start = np.array([0.42, 1.62, 0.0]), np.array([-0.42, 1.58, 0.0])
     r_arm = chain(sk, 'r_arm', torso, r_start, r_dir, arm_len)
     l_arm = chain(sk, 'l_arm', torso, l_start, l_dir, arm_len)
 
-    # ---- Santa hat: straight cone in the rest pose, the pose bends it ------
-    hat_len = [0.2, 0.2, 0.18, 0.16]
+    hat_len = [0.2, 0.2, 0.18, 0.16]                             # straight cone at rest, the pose bends it
     hat_start = np.array([0.0, 2.48, 0.0])
     hat = chain(sk, 'hat', head, hat_start, (0, 1, 0), hat_len)
 
-    # ---- scarf tail: flat ribbon hanging from the neck ---------------------
     scarf_len = [0.16, 0.16, 0.16, 0.16, 0.16]
     scarf_start = np.array([0.18, 1.9, 0.43])
     scarf_dir = normalize((0.18, -1.0, 0.55))
     scarf = chain(sk, 'scarf', torso, scarf_start, scarf_dir, scarf_len)
 
-    # ---- animation channels (degrees) --------------------------------------
-    sk.animate('root', 'z', 0, 2.5, 1, 0.0)            # gentle sway
-    sk.animate('torso', 'y', 0, 12, 1, 0.0)            # turn to look around
+    # animation (degrees)
+    sk.animate('root', 'z', 0, 2.5, 1, 0.0)
+    sk.animate('torso', 'y', 0, 12, 1, 0.0)
     sk.animate('torso', 'z', 0, 3, 1, 0.8)
     sk.animate('head', 'y', 0, 18, 1, 0.6)
-    sk.animate('head', 'z', 0, 7, 2, 0.0)              # head tilt
-    # right arm waves: the same wave travels down the chain (phase lag)
+    sk.animate('head', 'z', 0, 7, 2, 0.0)
+    # waving: phase lag makes the wave travel down the arm
     sk.animate('r_arm0', 'z', 38, 12, 4, 0.0)
     sk.animate('r_arm1', 'z', 15, 28, 4, -0.7)
     sk.animate('r_arm2', 'z', 10, 32, 4, -1.4)
-    # left arm relaxes and sways
     sk.animate('l_arm0', 'z', 8, 6, 1, 0.3)
     sk.animate('l_arm1', 'z', -10, 10, 2, 0.0)
     sk.animate('l_arm2', 'z', -6, 12, 2, -0.6)
-    # hat droops to the side and flops as the head moves
     sk.animate('hat0', 'z', -8, 3, 2, 0.0)
     for k in range(1, 4):
         sk.animate(f'hat{k}', 'z', -28, 8 + 3 * k, 2, -0.7 * k)
         sk.animate(f'hat{k}', 'x', 0, 6, 1, -0.5 * k)
-    # scarf flaps in the wind: bigger and later toward the free end.
-    # (+ angle about the scarf's local x lifts it forward, away from the body)
     for k in range(5):
+        # positive x angle lifts the scarf away from the body
         sk.animate(f'scarf{k}', 'x', 3 + 3 * k, 5 + 3 * k, 3, -0.9 * k)
         sk.animate(f'scarf{k}', 'z', 4 * k, 4 + 3 * k, 2, -0.8 * k)
 
-    # ---- geometry: snowballs, face, buttons (rigid: weight 1 on one bone) ---
+    # body (rigid: weight 1 on one bone)
     for c, r, bone in [((0, 0.62, 0), (0.72, 0.64, 0.72), root),
                        ((0, 1.45, 0), (0.52, 0.48, 0.52), torso),
                        ((0, 2.2, 0), (0.36, 0.35, 0.36), head)]:
         V, N, F = ellipsoid(c, r)
         mesh.add_rigid(V, N, F, SNOW, bone)
-    for x in (-0.12, 0.12):                                       # coal eyes
+    for x in (-0.12, 0.12):                                       # eyes
         V, N, F = ellipsoid((x, 2.3, 0.31), (0.045,) * 3, 12, 16)
         mesh.add_rigid(V, N, F, COAL, head)
-    for k, y in enumerate((1.62, 1.45, 1.28)):                     # coal buttons
+    for k, y in enumerate((1.62, 1.45, 1.28)):                     # buttons
         z = np.sqrt(max(0.52 ** 2 - (y - 1.45) ** 2 * (0.52 / 0.48) ** 2, 0)) * 0.98
         V, N, F = ellipsoid((0, y, z), (0.05,) * 3, 12, 16)
         mesh.add_rigid(V, N, F, COAL, torso)
-    for k in range(5):                                             # coal smile
+    for k in range(5):                                             # smile
         a = np.radians(-40 + 20 * k)
         V, N, F = ellipsoid((0.17 * np.sin(a), 2.13 - 0.05 * np.cos(a) + 0.04, 0.32), (0.028,) * 3, 8, 12)
         mesh.add_rigid(V, N, F, COAL, head)
     V, N, F, S = tube((0, 2.21, 0.33), (0, -0.05, 1), 0.32, lambda u: 0.055 * (1 - u) + 0.004, 12, 16)
-    mesh.add_rigid(V, N, F, CARROT, head)                         # carrot nose
+    mesh.add_rigid(V, N, F, CARROT, head)                         # nose
 
-    # ---- arms (skinned) + little twig fingers (rigid on the last bone) ----
+    # arms (skinned) + twig fingers
     for ids, start, d in [(r_arm, r_start, r_dir), (l_arm, l_start, l_dir)]:
         V, N, F, S = tube(start, d, sum(arm_len), lambda u: 0.045 - 0.018 * u, 48, 12)
         add_chain(mesh, V, N, F, S, TWIG, ids, arm_len, blend=0.09)
@@ -364,7 +340,7 @@ def build():
             V, N, F, S = tube(tip - d * 0.03, fd, 0.16, lambda u: 0.022 - 0.012 * u, 6, 8)
             mesh.add_rigid(V, N, F, TWIG, ids[-1])
 
-    # ---- hat: cone + white fur band + pompom -------------------------------
+    # hat
     H = sum(hat_len)
     V, N, F, S = tube(hat_start, (0, 1, 0), H, lambda u: 0.3 * (1 - u) ** 1.1 + 0.012, 60, 28)
     add_chain(mesh, V, N, F, S, RED, hat, hat_len, blend=0.08, parent=head)
@@ -373,7 +349,7 @@ def build():
     V, N, F = ellipsoid(hat_start + np.array([0, H + 0.03, 0]), (0.085,) * 3, 14, 20)
     mesh.add_rigid(V, N, F, WHITE, hat[-1])
 
-    # ---- scarf: ring around the neck + striped tail ------------------------
+    # scarf
     def stripes(s_or_angle, period):
         band = (np.floor(np.asarray(s_or_angle) / period) % 2)[:, None]
         return np.where(band > 0, np.array(WHITE), np.array(RED))
@@ -383,8 +359,7 @@ def build():
     V, N, F, S = tube(scarf_start, scarf_dir, sum(scarf_len), lambda u: 0.12 * min(1.0, 0.15 + (1 - u) / 0.03), 60, 24, aspect=0.28)
     add_chain(mesh, V, N, F, S, lambda s: stripes(s, 0.1), scarf, scarf_len, blend=0.06, parent=torso)
 
-    # ---- scenery (static, bone 'world') ------------------------------------
-    # snowy ground: a subdivided disc with soft drifts
+    # ground
     nu, nv, R = 40, 96, 14.0
     V, N = [], []
     for i in range(nu + 1):
@@ -400,7 +375,7 @@ def build():
     F = grid_faces(nu, nv)
     mesh.add_rigid(np.array(V), np.array(N), F, (0.88, 0.92, 1.0), world)
 
-    # Christmas trees: stacked cones + trunk + ornaments + star
+    # Christmas trees
     rng = np.random.default_rng(7)
     for (tx, tz, s) in [(-3.0, -2.6, 1.2), (3.3, -3.4, 1.45), (-5.6, -6.5, 1.8), (6.2, -7.0, 2.0), (0.8, -8.5, 1.6)]:
         base = np.array([tx, ground_y(tx, tz), tz])
@@ -409,7 +384,7 @@ def build():
         for k, (y0, r0, h0) in enumerate([(0.35, 0.95, 1.1), (0.95, 0.75, 0.95), (1.5, 0.55, 0.8)]):
             V, N, F, S = tube(base + [0, y0 * s, 0], (0, 1, 0), h0 * s, lambda u, r0=r0: r0 * s * (1 - u) + 0.01, 10, 28)
             mesh.add_rigid(V, N, F, GREEN, world)
-            for m in range(7 + 3 * (2 - k)):                   # ornaments on the cone surface
+            for m in range(7 + 3 * (2 - k)):                   # ornaments
                 a, u = rng.uniform(0, 2 * np.pi), rng.uniform(0.05, 0.45)
                 rad = r0 * s * (1 - u) + 0.03
                 p = base + [rad * np.cos(a), (y0 + u * h0) * s, rad * np.sin(a)]
@@ -419,7 +394,7 @@ def build():
         V, N, F = ellipsoid(base + [0, (1.5 + 0.8) * s + 0.05, 0], (0.11 * s,) * 3, 10, 14)
         mesh.add_rigid(V, N, F, GOLD, world)
 
-    # presents: box + two ribbons + bow
+    # presents
     for (px, pz, size, col, rib) in [(1.35, 0.9, (0.5, 0.42, 0.5), (0.15, 0.5, 0.85), GOLD),
                                      (1.95, 0.35, (0.38, 0.3, 0.38), RED, WHITE),
                                      (-1.5, 0.8, (0.44, 0.5, 0.44), (0.2, 0.6, 0.3), RED)]:
@@ -435,16 +410,13 @@ def build():
     return sk, mesh.arrays()
 
 
-# ============================================================ NumPy reference LBS
+# LINEAR BLEND SKINNING (reference)
 def skin(V, N, ids, w, M):
-    """Reference linear blend skinning: v' = sum_i w_i M_i v (lecture 23).
-    Normals use the same blended matrix (no translation, then renormalize).
-    Our bone transforms are rigid, so their 3x3 parts are rotations and the
-    inverse-transpose rule from HW2 gives the same matrix."""
+    # v' = sum_k w_k M_k v; bones are rigid, so normals use the same 3x3 (no inverse-transpose needed)
     Vh = np.c_[V, np.ones(len(V))]
     P = np.zeros((len(V), 3)); Nn = np.zeros((len(V), 3))
     for k in range(ids.shape[1]):
-        Mk = M[ids[:, k]]                                   # (n, 4, 4)
+        Mk = M[ids[:, k]]
         P += w[:, k:k + 1] * np.einsum('nij,nj->ni', Mk, Vh)[:, :3]
         Nn += w[:, k:k + 1] * np.einsum('nij,nj->ni', Mk[:, :3, :3], N)
     return P, Nn / np.linalg.norm(Nn, axis=1, keepdims=True)
@@ -457,15 +429,14 @@ def rigid_as_weights(rigid):
 
 
 def export_json(path):
-    """Everything the WebGL demo needs, including the animation channels, so
-    the browser evaluates exactly the same animation as this file."""
+    # data for the web demo (it runs the same animation channels)
     import base64
     sk, m = build()
     def b64(a, dt):
         return base64.b64encode(np.ascontiguousarray(a, dtype=dt).tobytes()).decode()
     data = {
         'duration': DURATION,
-        'bones': [{'name': n, 'parent': p, 'B': sk.B[j].T.flatten().tolist(),          # column-major
+        'bones': [{'name': n, 'parent': p, 'B': sk.B[j].T.flatten().tolist(),          # column-major for WebGL
                    'channels': [list(c) for c in sk.channels[j]]}
                   for j, (n, p) in enumerate(zip(sk.names, sk.parents))],
         'num_vertices': len(m['V']), 'num_faces': len(m['F']),
