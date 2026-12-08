@@ -7,7 +7,7 @@ A snowman animated with **linear blend skinning** (lecture 23) and lit with the 
 | File | What it does |
 | --- | --- |
 | `snowman_rig.py` | Builds everything: meshes, the 19-bone skeleton (bind matrices `B_j`), skin weights, the animation channels, and a NumPy reference `skin()`. Single source of truth. |
-| `hw2_skin.slang` | All compute kernels: `skin_compute` (linear blend skinning, also tested by `validate.py`), then the HW2 Part 5 rasterizer (`project_vertices`, `clear_buffers`, `rasterize_depth`, `rasterize_id`) and `shade` (HW2 Part 7 Phong, two directional lights, fog). |
+| `hw2_skin.slang` | All compute kernels: `skin_compute` (linear blend skinning, also tested by `validate.py`), then the HW2 Part 5 rasterizer (`project_vertices`, `clear_buffers`, `rasterize_depth`, `rasterize_id`) `shade` (HW2 Part 7 Phong, two directional lights, fog) and `snow` (2,500 falling snowflakes, drawn as soft dots and hidden behind the snowman using the depth buffer). |
 | `hw2_snowman.py` | Host code written like `hw2_5()`: uploads the mesh once, then each frame poses the skeleton, uploads the skinning matrices and runs the six kernels. |
 | `validate.py` | Runs the correctness checks below and writes `validation.png`. |
 | `capture.py` | Renders the WebGL demo in headless Chrome (stills, video, JS-vs-Python check). |

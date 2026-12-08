@@ -10,6 +10,7 @@
 //   4. rasterize_depth   one thread per TRIANGLE: closest depth per pixel
 //   5. rasterize_id      one thread per TRIANGLE: which triangle has that depth
 //   6. shade             one thread per PIXEL:    Phong from the visible triangle
+//   7. snow              one thread per FLAKE:    draw a soft falling snowflake on top
 // with a global_barrier between steps.
 
 // ---------------------------------------------------------------------------
@@ -252,6 +253,73 @@ void shade(uint2 tid : SV_DispatchThreadID,
     float3 c = 0.2 * Kd
              + phong(Kd, n, v, normalize(light_dir0), light_radiance0)
              + phong(Kd, n, v, normalize(light_dir1), light_radiance1);
-    float fog = 1.0 - exp(-max(length(world_pos - camera_pos) - 6.0, 0.0) * 0.08);   // far trees fade
+    float fog = 1.0 - exp(-max(length(world_pos - camera_pos) - 6.0, 0.0) * 0.08);   // the far snow fades into the sky
     image[tid] = float4(lerp(c, fog_color, fog), 1.0);
+}
+
+// ---------------------------------------------------------------------------
+// FALLING SNOW (particles, drawn after shading)
+// ---------------------------------------------------------------------------
+// Each flake's position is a closed-form function of t, so nothing is stored
+// between frames. Every motion repeats a whole number of times per `duration`,
+// so the video still loops seamlessly:
+//   y(t) = top - ((phase + loops * t / duration) mod 1) * (top - bottom)
+//   x(t), z(t) = start + amp * sin / cos(2 pi * sway * t / duration + sway_phase)
+// flake_a = (x0, z0, phase, radius)    flake_b = (loops, amp, sway, sway_phase)
+// loops and sway are whole numbers.
+
+// Step 7: one thread per flake. Projects the flake center like project_vertices,
+// then splats a soft disc. depth_buffer (from step 4) hides flakes behind the snowman
+// or the ground.
+[shader("compute")]
+[numthreads(64, 1, 1)]
+void snow(uint tid : SV_DispatchThreadID,
+          uniform uint num_flakes,
+          uniform float t,
+          uniform float duration,
+          uniform float top,
+          uniform float bottom,
+          uniform float4x4 world_to_screen,
+          uniform uint width,
+          uniform uint height,
+          uniform float focal,                       // pixels per unit at depth 1 = height / (2 s)
+          uniform float inv_near,
+          StructuredBuffer<float4> flake_a,
+          StructuredBuffer<float4> flake_b,
+          StructuredBuffer<uint> depth_buffer,
+          RWTexture2D<float4> image)                 // also reads camera_pos and fog_color (globals)
+{
+    if (tid >= num_flakes) return;
+    float4 fa = flake_a[tid];
+    float4 fb = flake_b[tid];
+    float u = t / duration;                          // 0 -> 1 over the loop
+    float fall = frac(fa.z + fb.x * u);
+    float sway = 2.0 * 3.14159265 * fb.z * u + fb.w;
+    float3 pos = float3(fa.x + fb.y * sin(sway),
+                        top - fall * (top - bottom),
+                        fa.y + fb.y * cos(sway));
+
+    float4 p = mul(world_to_screen, float4(pos, 1.0));
+    float3 v = p.xyz / p.w;                          // pixel x, pixel y, 1 / depth
+    if (v.z <= 0 || v.z > inv_near) return;          // behind the camera or too close
+    float depth = 1.0 / v.z;
+    float r = clamp(fa.w * focal * v.z, 0.7, 16.0);  // radius in pixels (smaller when far away)
+
+    // far flakes fade into the sky with the same fog as the surfaces
+    float fog = 1.0 - exp(-max(length(pos - camera_pos) - 6.0, 0.0) * 0.08);
+    float3 color = lerp(float3(1.0, 1.0, 1.0), fog_color, fog);
+
+    int2 lo = max(int2(floor(v.xy - r)), int2(0, 0));
+    int2 hi = min(int2(ceil(v.xy + r)), int2(width, height) - 1);
+    for (int y = lo.y; y <= hi.y; y++)
+        for (int x = lo.x; x <= hi.x; x++)
+        {
+            uint stored = depth_buffer[y * width + x];   // 0xffffffff = sky, nothing in front
+            if (stored != 0xffffffff && asfloat(stored) < depth) continue;   // hidden behind a surface
+            float d = length(float2(x, y) + 0.5 - v.xy) / r;
+            float alpha = 0.85 * (1.0 - smoothstep(0.4, 1.0, d));            // soft edge
+            if (alpha <= 0) continue;
+            float4 old = image[int2(x, y)];
+            image[int2(x, y)] = float4(lerp(old.rgb, color, alpha), 1.0);
+        }
 }

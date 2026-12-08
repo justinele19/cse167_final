@@ -260,8 +260,6 @@ TWIG = (0.42, 0.26, 0.15)
 CARROT = (1.0, 0.45, 0.08)
 RED = (0.82, 0.08, 0.10)
 WHITE = (0.97, 0.97, 0.97)
-GREEN = (0.10, 0.42, 0.22)
-GOLD = (1.0, 0.78, 0.2)
 
 
 def build():
@@ -374,38 +372,6 @@ def build():
             V.append((x, y, z)); N.append(normalize((-dx, 1, -dz)))
     F = grid_faces(nu, nv)
     mesh.add_rigid(np.array(V), np.array(N), F, (0.88, 0.92, 1.0), world)
-
-    # Christmas trees
-    rng = np.random.default_rng(7)
-    for (tx, tz, s) in [(-3.0, -2.6, 1.2), (3.3, -3.4, 1.45), (-5.6, -6.5, 1.8), (6.2, -7.0, 2.0), (0.8, -8.5, 1.6)]:
-        base = np.array([tx, ground_y(tx, tz), tz])
-        V, N, F, S = tube(base - [0, 0.05, 0], (0, 1, 0), 0.5 * s, lambda u: 0.12 * s, 4, 12)
-        mesh.add_rigid(V, N, F, (0.35, 0.22, 0.12), world)
-        for k, (y0, r0, h0) in enumerate([(0.35, 0.95, 1.1), (0.95, 0.75, 0.95), (1.5, 0.55, 0.8)]):
-            V, N, F, S = tube(base + [0, y0 * s, 0], (0, 1, 0), h0 * s, lambda u, r0=r0: r0 * s * (1 - u) + 0.01, 10, 28)
-            mesh.add_rigid(V, N, F, GREEN, world)
-            for m in range(7 + 3 * (2 - k)):                   # ornaments
-                a, u = rng.uniform(0, 2 * np.pi), rng.uniform(0.05, 0.45)
-                rad = r0 * s * (1 - u) + 0.03
-                p = base + [rad * np.cos(a), (y0 + u * h0) * s, rad * np.sin(a)]
-                col = [RED, GOLD, (0.2, 0.45, 0.95), WHITE][m % 4]
-                V, N, F = ellipsoid(p, (0.06 * s,) * 3, 8, 12)
-                mesh.add_rigid(V, N, F, col, world)
-        V, N, F = ellipsoid(base + [0, (1.5 + 0.8) * s + 0.05, 0], (0.11 * s,) * 3, 10, 14)
-        mesh.add_rigid(V, N, F, GOLD, world)
-
-    # presents
-    for (px, pz, size, col, rib) in [(1.35, 0.9, (0.5, 0.42, 0.5), (0.15, 0.5, 0.85), GOLD),
-                                     (1.95, 0.35, (0.38, 0.3, 0.38), RED, WHITE),
-                                     (-1.5, 0.8, (0.44, 0.5, 0.44), (0.2, 0.6, 0.3), RED)]:
-        sx, sy, sz = size
-        c = np.array([px, ground_y(px, pz) + sy / 2 - 0.01, pz])
-        for (sz_, col_) in [((sx, sy, sz), col), ((sx * 0.22, sy * 1.02, sz * 1.02), rib), ((sx * 1.02, sy * 1.02, sz * 0.22), rib)]:
-            V, N, F = box(c, sz_)
-            mesh.add_rigid(V, N, F, col_, world)
-        for dx in (-0.06, 0.06):
-            V, N, F = ellipsoid(c + [dx, sy / 2 + 0.04, 0], (0.06, 0.04, 0.04), 8, 12)
-            mesh.add_rigid(V, N, F, rib, world)
 
     return sk, mesh.arrays()
 

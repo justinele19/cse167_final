@@ -13,6 +13,8 @@ import snowman_rig
 WIDTH, HEIGHT, FPS = 1280, 720, 30
 Z_NEAR = 0.1
 SKY = (0.42, 0.52, 0.75)
+N_FLAKES = 2500
+SNOW_TOP, SNOW_BOTTOM = 5.0, -0.3       # flakes fall from here to just under the ground
 
 
 def lookat(position, target, up=(0, 1, 0)):            # HW2 Eq. 26
@@ -44,8 +46,8 @@ def hw2_snowman(args=None):
 
     def kernel(entry):
         return device.create_compute_kernel(device.load_program('hw2_skin.slang', [entry]))
-    skin_k, project_k, clear_k, depth_k, id_k, shade_k = (kernel(e) for e in (
-        'skin_compute', 'project_vertices', 'clear_buffers', 'rasterize_depth', 'rasterize_id', 'shade'))
+    skin_k, project_k, clear_k, depth_k, id_k, shade_k, snow_k = (kernel(e) for e in (
+        'skin_compute', 'project_vertices', 'clear_buffers', 'rasterize_depth', 'rasterize_id', 'shade', 'snow'))
 
     # rest-pose mesh + weights, uploaded once
     skeleton, m = snowman_rig.build()
@@ -73,6 +75,18 @@ def hw2_snowman(args=None):
     n_bones = len(skeleton.names)
     skin_rows = device.create_buffer(element_count=3 * n_bones, struct_size=16,
                                      usage=spy.BufferUsage.shader_resource | spy.BufferUsage.copy_destination)
+    # falling snow: random start + motion per flake, uploaded once (positions come from t in the shader)
+    rng = np.random.default_rng(3)
+    flake_a = buf(np.stack([rng.uniform(-7, 7, N_FLAKES),              # x0
+                            rng.uniform(-7, 4.5, N_FLAKES),            # z0 (camera is at z ~ 5.6)
+                            rng.uniform(0, 1, N_FLAKES),               # where in its fall it starts
+                            rng.uniform(0.012, 0.03, N_FLAKES)],       # radius
+                           axis=1).astype(np.float32))
+    flake_b = buf(np.stack([rng.integers(1, 3, N_FLAKES),              # falls 1 or 2 times per loop
+                            rng.uniform(0.05, 0.35, N_FLAKES),         # sideways sway
+                            rng.integers(1, 4, N_FLAKES),              # sways 1-3 times per loop
+                            rng.uniform(0, 2 * np.pi, N_FLAKES)],
+                           axis=1).astype(np.float32))
     color_image = device.create_texture(width=WIDTH, height=HEIGHT, format=spy.Format.rgba32_float,
                                         usage=(spy.TextureUsage.shader_resource | spy.TextureUsage.unordered_access
                                                | spy.TextureUsage.copy_source))
@@ -131,6 +145,14 @@ def hw2_snowman(args=None):
                          width=WIDTH, height=HEIGHT, faces=faces, vertex_colors=vertex_colors,
                          projected_vertices=projected_vertices, triangle_id_buffer=triangle_id_buffer,
                          image=color_image)
+        enc.global_barrier()
+        # 7. falling snow on top, hidden behind surfaces by the depth buffer
+        snow_k.dispatch(thread_count=[N_FLAKES, 1, 1], command_encoder=enc,
+                        vars=dict(camera_pos=spy.float3(*eye), fog_color=spy.float3(*SKY)),
+                        num_flakes=N_FLAKES, t=t, duration=snowman_rig.DURATION,
+                        top=SNOW_TOP, bottom=SNOW_BOTTOM, world_to_screen=spy.float4x4(world_to_screen),
+                        width=WIDTH, height=HEIGHT, focal=HEIGHT / (2 * s), inv_near=1 / Z_NEAR,
+                        flake_a=flake_a, flake_b=flake_b, depth_buffer=depth_buffer, image=color_image)
         device.submit_command_buffer(enc.finish())
 
         img = color_image.to_numpy()[..., :3]
