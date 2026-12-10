@@ -202,7 +202,7 @@ void rasterize_id(uint tid : SV_DispatchThreadID,
 }
 
 // ---------------------------------------------------------------------------
-// SHADING (HW2 Part 7 Phong, two directional lights, distance fog)
+// SHADING (HW2 Part 7 Phong, two directional lights, snow texture, distance fog)
 // ---------------------------------------------------------------------------
 uniform float3 camera_pos;
 uniform float3 light_dir0, light_radiance0;   // warm key light
@@ -218,6 +218,65 @@ float3 phong(float3 Kd, float3 n, float3 v, float3 l, float3 E)
     if (ndotl > 0.0)
         c += Ks * E * pow(max(0.0, dot(reflect(-l, n), v)), phong_exponent);
     return c;
+}
+
+// ---------------------------------------------------------------------------
+// SNOW TEXTURE: bump-mapped normals + sparkle, both procedural (no image texture)
+// ---------------------------------------------------------------------------
+uniform float snow_detail;     // 0 = smooth (old look), 1 = bumpy + sparkly
+uniform float pixel_size;      // size of one pixel at distance 1 (= 2 s / height), for anti-aliasing
+
+// integer hash -> [0, 1)
+float hash3(int3 p)
+{
+    uint h = uint(p.x) * 73856093u ^ uint(p.y) * 19349663u ^ uint(p.z) * 83492791u;
+    h = (h ^ (h >> 13)) * 1274126177u;
+    h ^= h >> 16;
+    return float(h & 0xffffffu) / 16777216.0;
+}
+
+// value noise: random value at each integer lattice point, smoothly interpolated
+float value_noise(float3 x)
+{
+    int3 i = int3(floor(x));
+    float3 f = frac(x);
+    float3 u = f * f * (3.0 - 2.0 * f);                 // smoothstep, same idea as the skin weights
+    float a = lerp(hash3(i + int3(0, 0, 0)), hash3(i + int3(1, 0, 0)), u.x);
+    float b = lerp(hash3(i + int3(0, 1, 0)), hash3(i + int3(1, 1, 0)), u.x);
+    float c = lerp(hash3(i + int3(0, 0, 1)), hash3(i + int3(1, 0, 1)), u.x);
+    float d = lerp(hash3(i + int3(0, 1, 1)), hash3(i + int3(1, 1, 1)), u.x);
+    return lerp(lerp(a, b, u.y), lerp(c, d, u.y), u.z);
+}
+
+// height of the snow bumps: 3 octaves (lumps, clumps, grain). An octave is
+// faded out when its features get smaller than a few pixels, otherwise far
+// snow would flicker from frame to frame (aliasing).
+float snow_height(float3 p, float footprint)
+{
+    const float freq[3] = { 7.0, 19.0, 47.0 };
+    const float amp[3]  = { 0.016, 0.006, 0.0022 };
+    float h = 0.0;
+    for (int k = 0; k < 3; k++)
+    {
+        float fade = saturate(1.0 / (freq[k] * footprint) / 3.0 - 1.0);
+        h += fade * amp[k] * value_noise(p * freq[k] + float3(17.0 * k));
+    }
+    return h;
+}
+
+// gradient of the height by central differences
+float3 snow_gradient(float3 p, float footprint)
+{
+    const float e = 0.002;
+    return float3(snow_height(p + float3(e, 0, 0), footprint) - snow_height(p - float3(e, 0, 0), footprint),
+                  snow_height(p + float3(0, e, 0), footprint) - snow_height(p - float3(0, e, 0), footprint),
+                  snow_height(p + float3(0, 0, e), footprint) - snow_height(p - float3(0, 0, e), footprint)) / (2.0 * e);
+}
+
+// rotation part of skinning matrix M_j (moves a rest-pose direction to world space)
+float3 rotate_by_bone(uint j, float3 d)
+{
+    return float3(dot(skin_rows[3 * j + 0].xyz, d), dot(skin_rows[3 * j + 1].xyz, d), dot(skin_rows[3 * j + 2].xyz, d));
 }
 
 // Step 6: one thread per pixel, deferred shading from the visibility buffer
@@ -250,9 +309,45 @@ void shade(uint2 tid : SV_DispatchThreadID,
 
     float3 v = normalize(camera_pos - world_pos);
     if (dot(n, v) < 0.0) n = -n;                       // no culling, so light back faces too
+    float3 l0 = normalize(light_dir0), l1 = normalize(light_dir1);
+
+    // Snow texture. Only on snow: snow is the only near-white color with a blue tint
+    // (SNOW and the ground), so pure white (hat brim, scarf stripes, ornaments) is skipped.
+    float is_snow = snow_detail * saturate((min(Kd.r, Kd.g) - 0.85) / 0.03) * saturate((Kd.b - Kd.r - 0.03) / 0.02);
+    float3 sparkle = float3(0.0);
+    if (is_snow > 0.0)
+    {
+        // The noise is looked up at the REST-pose position, so the texture sticks to the
+        // snowman as he moves instead of swimming over him. Rest-space directions are then
+        // rotated to world space by the bone that moves this triangle (snow is rigid: weight 1).
+        float3 rest_pos = w.x * vertices[f.x] + w.y * vertices[f.y] + w.z * vertices[f.z];
+        uint bone = bone_ids[f.x].x;
+        float footprint = pixel_size * length(world_pos - camera_pos);   // world size of one pixel here
+
+        // bump mapping: tilt the normal against the slope of the height field
+        float3 g = rotate_by_bone(bone, snow_gradient(rest_pos, footprint));
+        g -= dot(g, n) * n;                            // only the part along the surface tilts it
+        n = normalize(n - is_snow * g);
+
+        // sparkle: the surface is split into tiny cells; some cells hold an ice crystal
+        // with its own random facet normal. It glints when it mirrors the key light into the camera.
+        const float cell = 0.012;
+        int3 id = int3(floor(rest_pos / cell));
+        if (hash3(id) > 0.6)
+        {
+            float3 jitter = float3(hash3(id + int3(1, 0, 0)), hash3(id + int3(0, 1, 0)), hash3(id + int3(0, 0, 1))) * 2.0 - 1.0;
+            float3 facet = normalize(n + 0.9 * rotate_by_bone(bone, jitter));
+            float glint = pow(saturate(dot(reflect(-l0, facet), v)), 120.0);
+            float visible = saturate(cell / footprint - 0.7);   // fade out when a cell is smaller than a pixel
+            if (dot(n, l0) > 0.0)
+                sparkle = is_snow * visible * 6.0 * glint * light_radiance0;
+        }
+    }
+
     float3 c = 0.2 * Kd
-             + phong(Kd, n, v, normalize(light_dir0), light_radiance0)
-             + phong(Kd, n, v, normalize(light_dir1), light_radiance1);
+             + phong(Kd, n, v, l0, light_radiance0)
+             + phong(Kd, n, v, l1, light_radiance1)
+             + sparkle;
     float fog = 1.0 - exp(-max(length(world_pos - camera_pos) - 6.0, 0.0) * 0.08);   // the far snow fades into the sky
     image[tid] = float4(lerp(c, fog_color, fog), 1.0);
 }
