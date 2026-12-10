@@ -1,9 +1,3 @@
-# Skinned snowman: meshes, skeleton, skin weights, animation,
-# and a NumPy reference for linear blend skinning (LBS).
-#
-# LBS (lecture 23):  v' = sum_i w_i M_i v,   M_j = G_j * inverse(B_j)
-#   B_j = bone j's frame in the rest pose, G_j = its frame in the animated pose
-
 import json
 import numpy as np
 
@@ -429,7 +423,7 @@ def rigid_as_weights(rigid):
 
 
 def export_json(path):
-    # data for the web demo (it runs the same animation channels)
+    # data for the web demo
     import base64
     sk, m = build()
     def b64(a, dt):

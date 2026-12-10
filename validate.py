@@ -1,4 +1,4 @@
-# Correctness checks for the skinning. Prints PASS/FAIL and saves validation.png.
+# Correctness checks for the skinning
 
 import numpy as np
 import snowman_rig as R
@@ -13,7 +13,7 @@ def report(name, value, tol, unit=''):
 
 
 def angle_err_deg(a, b):
-    # atan2 instead of acos: accurate for tiny angles
+    # atan2 instead of acos -> accurate for tiny angles
     return np.degrees(np.arctan2(np.linalg.norm(np.cross(a, b), axis=1), (a * b).sum(1))).max()
 
 
@@ -44,8 +44,7 @@ report('3. one bone rotated 60 deg: arm vs Rodrigues, max error', np.abs(P[on_ar
 report('3. one bone rotated 60 deg: arm normals vs Rodrigues', angle_err_deg(Nn[on_arm], N[on_arm] @ Rw.T), 1e-6, 'deg')
 report('3. one bone rotated 60 deg: everything else did not move', np.abs(P[~on_arm] - V[~on_arm]).max(), 1e-12)
 
-# 4. SLANG vs NUMPY (runs hw2_skin.slang on the GPU through Vulkan, the same device the render uses;
-#    needs the DYLD_LIBRARY_PATH / VK_ICD_FILENAMES exports)
+# 4. SLANG vs NUMPY 
 try:
     import slangpy as spy
     dev = spy.Device(type=spy.DeviceType.vulkan, compiler_options={'include_paths': ['.'],
@@ -78,7 +77,7 @@ try:
 except Exception as e:
     print('SKIP  4. Slang vs NumPy:', e)
 
-# 5. WEB DEMO vs PYTHON (only with the recording setup)
+# 5. WEB DEMO vs PYTHON 
 try:
     import asyncio, capture
     srv = capture.serve()
