@@ -7,10 +7,7 @@ requires-python = "==3.13.*"
 dependencies = [
     "slangpy==0.42.0",
     "numpy",
-    "scipy",
     "pillow",
-    "matplotlib",
-    "trimesh",
     "imageio",
     "imageio-ffmpeg"
 ]

@@ -1,10 +1,4 @@
 # Renders the skinned snowman with the HW2 Part 5 compute rasterizer (+ Part 7 Phong).
-# Saves snowman.mp4 and frame_000.png.
-#
-# Everything runs as compute kernels: slangpy 0.42's Vulkan render pass crashes
-# on MoltenVK, and Metal needs Xcode's shader compiler. Before running:
-#   export DYLD_LIBRARY_PATH=/opt/homebrew/lib
-#   export VK_ICD_FILENAMES=/opt/homebrew/etc/vulkan/icd.d/MoltenVK_icd.json
 
 import numpy as np
 import slangpy as spy
@@ -34,8 +28,7 @@ def camera_at(t):                                       # slow arc around the fr
     return lookat(eye, (0, 1.35, 0)), np.array(eye)
 
 
-def hw2_snowman(snow_detail=1.0, n_frames=None):
-    # snow_detail: 1 = bumpy, sparkly snow; 0 = the old smooth look (for before/after comparisons)
+def hw2_snowman(n_frames=None):
     # n_frames: render only the first n frames (None = the whole loop)
     from pathlib import Path
     here = Path(__file__).resolve().parent
@@ -146,7 +139,7 @@ def hw2_snowman(snow_detail=1.0, n_frames=None):
                                    out_positions=out_positions, out_normals=out_normals,
                                    # snow texture: rest-pose positions + bones so the bumps stick to the snowman
                                    vertices=vertices, bone_ids=bone_ids, skin_rows=skin_rows,
-                                   snow_detail=snow_detail, pixel_size=2 * s / HEIGHT),
+                                   pixel_size=2 * s / HEIGHT),
                          width=WIDTH, height=HEIGHT, faces=faces, vertex_colors=vertex_colors,
                          projected_vertices=projected_vertices, triangle_id_buffer=triangle_id_buffer,
                          image=color_image)
@@ -169,16 +162,14 @@ def hw2_snowman(snow_detail=1.0, n_frames=None):
 
 if __name__ == '__main__':
     # python hw2_snowman.py            -> snowman.mp4 + frame_000.png
-    # python hw2_snowman.py --smooth   -> same, without the snow texture, saved as *_smooth
     # python hw2_snowman.py --still    -> only the first frame (fast, for tweaking)
     import sys
     import imageio.v3 as iio
-    smooth, still = '--smooth' in sys.argv, '--still' in sys.argv
-    suffix = '_smooth' if smooth else ''
-    frames = hw2_snowman(snow_detail=0.0 if smooth else 1.0, n_frames=1 if still else None)
-    iio.imwrite(f'frame_000{suffix}.png', frames[0])
+    still = '--still' in sys.argv
+    frames = hw2_snowman(n_frames=1 if still else None)
+    iio.imwrite('frame_000.png', frames[0])
     if still:
-        print(f'saved frame_000{suffix}.png')
+        print('saved frame_000.png')
     else:
-        iio.imwrite(f'snowman{suffix}.mp4', np.stack(frames), fps=FPS)
-        print(f'saved snowman{suffix}.mp4 and frame_000{suffix}.png')
+        iio.imwrite('snowman.mp4', np.stack(frames), fps=FPS)
+        print('saved snowman.mp4 and frame_000.png')

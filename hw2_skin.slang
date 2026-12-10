@@ -1,28 +1,13 @@
 // Skinned snowman: linear blend skinning + the HW2 Part 5 compute rasterizer
 // + HW2 Part 7 Phong.
-//
-// Everything is a compute kernel (no vertex/fragment shaders), because the
-// hardware render pass crashes slangpy's Vulkan backend on MoltenVK.
-// Per frame, hw2_snowman.py runs these kernels in order:
-//   1. skin_compute      one thread per VERTEX:   rest pose -> skinned world pos + normal
-//   2. project_vertices  one thread per VERTEX:   world -> screen (xy) + inverse depth (z)
-//   3. clear_buffers     one thread per PIXEL:    reset depth + triangle ID
-//   4. rasterize_depth   one thread per TRIANGLE: closest depth per pixel
-//   5. rasterize_id      one thread per TRIANGLE: which triangle has that depth
-//   6. shade             one thread per PIXEL:    Phong from the visible triangle
-//   7. snow              one thread per FLAKE:    draw a soft falling snowflake on top
-// with a global_barrier between steps.
 
 // ---------------------------------------------------------------------------
 // SKINNING
 // ---------------------------------------------------------------------------
-StructuredBuffer<float3> vertices;       // rest pose
+StructuredBuffer<float3> vertices;    
 StructuredBuffer<float3> normals;
 StructuredBuffer<uint4>  bone_ids;
 StructuredBuffer<float4> bone_weights;
-// skinning matrices M_j = G_j * inverse(B_j), updated every frame
-// stored as 3 rows per bone (the 4th is always 0 0 0 1), which avoids
-// the NumPy/Slang row- vs column-major mix-up
 StructuredBuffer<float4> skin_rows;
 
 // skinned results (world space), read by the later passes
@@ -56,7 +41,7 @@ Skinned skin_vertex(uint vid)
     return s;
 }
 
-// Step 1 (also used by validate.py to test against NumPy)
+// Step 1
 [shader("compute")]
 [numthreads(64, 1, 1)]
 void skin_compute(uint3 tid : SV_DispatchThreadID)
@@ -223,7 +208,6 @@ float3 phong(float3 Kd, float3 n, float3 v, float3 l, float3 E)
 // ---------------------------------------------------------------------------
 // SNOW TEXTURE: bump-mapped normals + sparkle, both procedural (no image texture)
 // ---------------------------------------------------------------------------
-uniform float snow_detail;     // 0 = smooth (old look), 1 = bumpy + sparkly
 uniform float pixel_size;      // size of one pixel at distance 1 (= 2 s / height), for anti-aliasing
 
 // integer hash -> [0, 1)
@@ -248,9 +232,7 @@ float value_noise(float3 x)
     return lerp(lerp(a, b, u.y), lerp(c, d, u.y), u.z);
 }
 
-// height of the snow bumps: 3 octaves (lumps, clumps, grain). An octave is
-// faded out when its features get smaller than a few pixels, otherwise far
-// snow would flicker from frame to frame (aliasing).
+// height of the snow bumps: 3 octaves (lumps, clumps, grain). A
 float snow_height(float3 p, float footprint)
 {
     const float freq[3] = { 7.0, 19.0, 47.0 };
@@ -311,15 +293,13 @@ void shade(uint2 tid : SV_DispatchThreadID,
     if (dot(n, v) < 0.0) n = -n;                       // no culling, so light back faces too
     float3 l0 = normalize(light_dir0), l1 = normalize(light_dir1);
 
-    // Snow texture. Only on snow: snow is the only near-white color with a blue tint
-    // (SNOW and the ground), so pure white (hat brim, scarf stripes, ornaments) is skipped.
-    float is_snow = snow_detail * saturate((min(Kd.r, Kd.g) - 0.85) / 0.03) * saturate((Kd.b - Kd.r - 0.03) / 0.02);
+    // Snow texture
+    float is_snow = saturate((min(Kd.r, Kd.g) - 0.85) / 0.03) * saturate((Kd.b - Kd.r - 0.03) / 0.02);
     float3 sparkle = float3(0.0);
     if (is_snow > 0.0)
     {
         // The noise is looked up at the REST-pose position, so the texture sticks to the
-        // snowman as he moves instead of swimming over him. Rest-space directions are then
-        // rotated to world space by the bone that moves this triangle (snow is rigid: weight 1).
+        // snowman as he moves instead of swimming over him
         float3 rest_pos = w.x * vertices[f.x] + w.y * vertices[f.y] + w.z * vertices[f.z];
         uint bone = bone_ids[f.x].x;
         float footprint = pixel_size * length(world_pos - camera_pos);   // world size of one pixel here
@@ -330,7 +310,7 @@ void shade(uint2 tid : SV_DispatchThreadID,
         n = normalize(n - is_snow * g);
 
         // sparkle: the surface is split into tiny cells; some cells hold an ice crystal
-        // with its own random facet normal. It glints when it mirrors the key light into the camera.
+
         const float cell = 0.012;
         int3 id = int3(floor(rest_pos / cell));
         if (hash3(id) > 0.6)

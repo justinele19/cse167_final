@@ -1,4 +1,3 @@
-import json
 import numpy as np
 
 DURATION = 8.0                       # seconds, everything loops
@@ -69,36 +68,34 @@ class Skeleton:
             R = R @ rot4({'x': (1, 0, 0), 'y': (0, 1, 0), 'z': (0, 0, 1)}[axis], ang)
         return R
 
-    def pose(self, t, rest=False, overrides=None):
+    def pose(self, t):
         # forward kinematics: G_j = G_parent * L_j * R_j(t), L_j = inv(B_parent) * B_j
         G = []
         for j, p in enumerate(self.parents):
-            R = np.eye(4) if rest else self.local_rotation(j, t)
-            if overrides and j in overrides:
-                R = overrides[j]
+            R = self.local_rotation(j, t)
             if p < 0:
                 # only the snowman bobs, not the static 'world' bone
-                root_bob = translate([0, 0.025 * np.sin(2 * OMEGA * t), 0]) if (self.names[j] == 'root' and not rest) else np.eye(4)
+                root_bob = translate([0, 0.025 * np.sin(2 * OMEGA * t), 0]) if self.names[j] == 'root' else np.eye(4)
                 G.append(root_bob @ self.B[j] @ R)
             else:
                 L = np.linalg.inv(self.B[p]) @ self.B[j]
                 G.append(G[p] @ L @ R)
         return G
 
-    def skin_matrices(self, t, **kw):
-        G = self.pose(t, **kw)
+    def skin_matrices(self, t):
+        G = self.pose(t)
         return np.stack([G[j] @ np.linalg.inv(self.B[j]) for j in range(len(G))])   # identity at rest
 
 
 # MESH
 class Mesh:
-    # one big mesh: color (Kd), 4 bone ids + weights, and a rigid bone id for comparison
+    # one big mesh: color (Kd), 4 bone ids + weights
     def __init__(self):
         self.V, self.N, self.C, self.F = [], [], [], []
-        self.ids, self.w, self.rigid = [], [], []
+        self.ids, self.w = [], []
         self.count = 0
 
-    def add(self, V, N, F, colors, ids, weights, rigid):
+    def add(self, V, N, F, colors, ids, weights):
         n = len(V)
         F = np.asarray(F)
         # flip triangles whose winding disagrees with the vertex normals
@@ -106,7 +103,7 @@ class Mesh:
         flip = np.einsum('ij,ij->i', fn, N[F].sum(1)) < 0
         F = F.copy(); F[flip] = F[flip][:, [0, 2, 1]]
         self.V.append(V); self.N.append(N); self.C.append(colors)
-        self.ids.append(ids); self.w.append(weights); self.rigid.append(rigid)
+        self.ids.append(ids); self.w.append(weights)
         self.F.append(np.asarray(F) + self.count)
         self.count += n
 
@@ -115,12 +112,12 @@ class Mesh:
         ids = np.zeros((n, MAX_INFLUENCES), int); ids[:, 0] = bone
         w = np.zeros((n, MAX_INFLUENCES)); w[:, 0] = 1.0
         col = np.broadcast_to(np.asarray(color, float), (n, 3)).copy() if np.ndim(color) == 1 else color
-        self.add(V, N, F, col, ids, w, np.full(n, bone))
+        self.add(V, N, F, col, ids, w)
 
     def arrays(self):
         return dict(V=np.concatenate(self.V), N=np.concatenate(self.N), C=np.concatenate(self.C),
                     F=np.concatenate(self.F).astype(np.int64), ids=np.concatenate(self.ids),
-                    w=np.concatenate(self.w), rigid=np.concatenate(self.rigid))
+                    w=np.concatenate(self.w))
 
 
 # SHAPES
@@ -200,14 +197,13 @@ def box(center, size):
 
 # SKIN WEIGHTS
 def chain_weights(s, bone_ids, lengths, blend=0.12, parent=None):
-    # rigid: the bone whose segment contains s
-    # smooth: within `blend` of a joint, smoothstep between the two bones
+    # the bone whose segment contains s, except
+    # within `blend` of a joint, smoothstep between the two bones
     # (lecture: assign the closest joint, then smooth)
     joints = np.concatenate([[0.0], np.cumsum(lengths)])
     seg = int(np.clip(np.searchsorted(joints, s, side='right') - 1, 0, len(lengths) - 1))
     ids = np.zeros(MAX_INFLUENCES, int); w = np.zeros(MAX_INFLUENCES)
     ids[0], w[0] = bone_ids[seg], 1.0
-    rigid = bone_ids[seg]
     cands = [(k, bone_ids[k - 1], bone_ids[k]) for k in range(1, len(lengths))]
     if parent is not None:
         cands.append((0, parent, bone_ids[0]))       # also blend the base into the parent
@@ -217,16 +213,16 @@ def chain_weights(s, bone_ids, lengths, blend=0.12, parent=None):
             f = x * x * (3 - 2 * x)
             ids[:2], w[:2] = (a, b), (1 - f, f)
             break
-    return ids, w, rigid
+    return ids, w
 
 
 def add_chain(mesh, V, N, F, S, color, bone_ids, lengths, blend, parent=None):
     n = len(V)
-    ids = np.zeros((n, MAX_INFLUENCES), int); w = np.zeros((n, MAX_INFLUENCES)); rigid = np.zeros(n, int)
+    ids = np.zeros((n, MAX_INFLUENCES), int); w = np.zeros((n, MAX_INFLUENCES))
     for i in range(n):
-        ids[i], w[i], rigid[i] = chain_weights(S[i], bone_ids, lengths, blend, parent)
+        ids[i], w[i] = chain_weights(S[i], bone_ids, lengths, blend, parent)
     col = color(S) if callable(color) else np.broadcast_to(np.asarray(color, float), (n, 3)).copy()
-    mesh.add(V, N, F, col, ids, w, rigid)
+    mesh.add(V, N, F, col, ids, w)
 
 
 def chain(sk, prefix, parent, start, direction, lengths):
@@ -313,7 +309,7 @@ def build():
     for x in (-0.12, 0.12):                                       # eyes
         V, N, F = ellipsoid((x, 2.3, 0.31), (0.045,) * 3, 12, 16)
         mesh.add_rigid(V, N, F, COAL, head)
-    for k, y in enumerate((1.62, 1.45, 1.28)):                     # buttons
+    for y in (1.62, 1.45, 1.28):                     # buttons
         z = np.sqrt(max(0.52 ** 2 - (y - 1.45) ** 2 * (0.52 / 0.48) ** 2, 0)) * 0.98
         V, N, F = ellipsoid((0, y, z), (0.05,) * 3, 12, 16)
         mesh.add_rigid(V, N, F, COAL, torso)
@@ -402,47 +398,3 @@ def build():
             mesh.add_rigid(V, N, F, rib, world)
 
     return sk, mesh.arrays()
-
-
-# LINEAR BLEND SKINNING (reference)
-def skin(V, N, ids, w, M):
-    # v' = sum_k w_k M_k v; bones are rigid, so normals use the same 3x3 (no inverse-transpose needed)
-    Vh = np.c_[V, np.ones(len(V))]
-    P = np.zeros((len(V), 3)); Nn = np.zeros((len(V), 3))
-    for k in range(ids.shape[1]):
-        Mk = M[ids[:, k]]
-        P += w[:, k:k + 1] * np.einsum('nij,nj->ni', Mk, Vh)[:, :3]
-        Nn += w[:, k:k + 1] * np.einsum('nij,nj->ni', Mk[:, :3, :3], N)
-    return P, Nn / np.linalg.norm(Nn, axis=1, keepdims=True)
-
-
-def rigid_as_weights(rigid):
-    ids = np.zeros((len(rigid), MAX_INFLUENCES), int); ids[:, 0] = rigid
-    w = np.zeros((len(rigid), MAX_INFLUENCES)); w[:, 0] = 1
-    return ids, w
-
-
-def export_json(path):
-    # data for the web demo
-    import base64
-    sk, m = build()
-    def b64(a, dt):
-        return base64.b64encode(np.ascontiguousarray(a, dtype=dt).tobytes()).decode()
-    data = {
-        'duration': DURATION,
-        'bones': [{'name': n, 'parent': p, 'B': sk.B[j].T.flatten().tolist(),          # column-major for WebGL
-                   'channels': [list(c) for c in sk.channels[j]]}
-                  for j, (n, p) in enumerate(zip(sk.names, sk.parents))],
-        'num_vertices': len(m['V']), 'num_faces': len(m['F']),
-        'V': b64(m['V'], '<f4'), 'N': b64(m['N'], '<f4'), 'C': b64(m['C'], '<f4'),
-        'ids': b64(m['ids'], 'u1'), 'w': b64(m['w'], '<f4'), 'rigid': b64(m['rigid'], 'u1'),
-        'F': b64(m['F'], '<u2' if len(m['V']) < 65536 else '<u4'),
-        'index32': len(m['V']) >= 65536,
-    }
-    json.dump(data, open(path, 'w'))
-    return sk, m
-
-
-if __name__ == '__main__':
-    sk, m = build()
-    print(len(sk.names), 'bones;', len(m['V']), 'vertices;', len(m['F']), 'triangles')
